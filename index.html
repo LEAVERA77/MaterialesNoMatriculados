@@ -564,6 +564,39 @@
             .receipt p.receipt-line { flex-wrap: wrap; }
             .toast { left: 0.75rem; right: 0.75rem; bottom: max(0.75rem, env(safe-area-inset-bottom)); padding: 0.85rem 1rem; }
         }
+        /* Historial en móvil: los filtros no deben heredar flex-basis de escritorio.
+           La tabla permanece intacta para exportación e impresión. */
+        @media screen and (max-width: 768px) {
+            #historyModal > .modal-content { height: calc(100vh - 1rem); height: calc(100dvh - 1rem); }
+            #historyModal .modal-search { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+            #historyModal .modal-search select { flex: none; width: 100%; min-width: 0; }
+            #historyUpdatedAt { grid-column: 1 / -1; justify-self: start; white-space: normal !important; }
+            #historyModal .modal-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0.75rem; }
+            #historyTable { min-width: 0; width: 100%; display: block; }
+            #historyTable thead { display: none; }
+            #historyTable tbody { display: block; }
+            #historyTable tbody tr { display: block; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-md); margin-bottom: 0.75rem; overflow: hidden; }
+            #historyTable tbody td { display: grid; grid-template-columns: minmax(6rem, 34%) minmax(0, 1fr); gap: 0.5rem; padding: 0.55rem 0.75rem; text-align: left; border-bottom: 1px solid var(--border-color); overflow-wrap: anywhere; font-size: 0.88rem; }
+            #historyTable tbody td::before { color: var(--text-muted); font-size: 0.76rem; font-weight: 600; }
+            #historyTable tbody td:nth-child(1)::before { content: 'Fecha'; }
+            #historyTable tbody td:nth-child(2)::before { content: 'Usuario'; }
+            #historyTable tbody td:nth-child(3)::before { content: 'Legajo'; }
+            #historyTable tbody td:nth-child(4)::before { content: 'Operación'; }
+            #historyTable tbody td:nth-child(5)::before { content: 'Material'; }
+            #historyTable tbody td:nth-child(6)::before { content: 'Cantidad'; }
+            #historyTable tbody td:nth-child(7)::before { content: 'Uso'; }
+            #historyTable tbody td:nth-child(8)::before { content: 'Dispositivo'; }
+            #historyTable tbody td:nth-child(9):has(button)::before { content: 'Acción'; }
+            #historyTable tbody td:nth-child(9):empty { display: none; }
+            #historyTable tbody td:last-child { border-bottom: 0; }
+            #historyTable tbody td[colspan] { display: block; text-align: center; padding: 1rem; }
+            #historyTable tbody td[colspan]::before { content: none; }
+            #historyTable .stamp-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+        }
+        @media screen and (max-width: 360px) {
+            #historyModal .modal-search { grid-template-columns: 1fr; }
+            #historyUpdatedAt { grid-column: auto; }
+        }
         @media screen and (max-width: 360px) {
             .btn-group { grid-template-columns: 1fr; }
             .container { padding: 0.75rem; }
@@ -824,7 +857,7 @@
             <h2>Historial de Movimientos</h2>
             <div class="header-actions">
                 <button type="button" id="refreshHistoryBtn" class="lock-btn" title="Volver a leer el Excel"><i class="fas fa-rotate-right"></i> Actualizar</button>
-                <button type="button" id="closeHistoryBtn"><i class="fas fa-times"></i></button>
+                <button type="button" id="closeHistoryBtn" aria-label="Cerrar historial"><i class="fas fa-times"></i></button>
             </div>
         </div>
         <div class="modal-search">
