@@ -207,6 +207,27 @@
         }
         .toast.show { opacity: 1; transform: translateY(0); }
         .toast.error { background: var(--danger-color); }
+        /* Error sin temporizador: se queda hasta que el usuario lea y toque. */
+        .toast.toast-error-fijo {
+            box-shadow: 0 10px 25px rgba(239, 68, 68, 0.45);
+            border: 2px solid #fff;
+            font-size: 0.95rem;
+            line-height: 1.35;
+            max-width: min(560px, calc(100vw - 2rem));
+            cursor: pointer;
+            animation: toastEntra 0.25s ease;
+        }
+        .toast.toast-error-fijo::after {
+            content: " (tocá para cerrar)";
+            display: block;
+            font-size: 0.72rem;
+            opacity: 0.75;
+            margin-top: 0.3rem;
+        }
+        @keyframes toastEntra {
+            from { transform: translateY(14px); opacity: 0; }
+            to   { transform: translateY(0);    opacity: 1; }
+        }
         
         .required:after { content: " *"; color: var(--danger-color); }
         
@@ -1464,12 +1485,30 @@ const MATERIALES_RAW = [
             deviceModal.style.display = 'flex';
         }
 
+        // Errores: quedan visibles hasta que el usuario haga algo.
+        // Antes desaparecían a los 4 segundos y parecía que el botón "no hizo nada".
         function showToast(msg, isError = false) {
             toastEl.textContent = msg;
             toastEl.className = `toast show ${isError ? 'error' : ''}`;
             clearTimeout(window.toastTimeout);
-            window.toastTimeout = setTimeout(() => toastEl.classList.remove('show'), 4000);
+            if (isError) {
+                // Se agranda y queda fijo; se cierra al tocar el propio cartel.
+                toastEl.classList.add('toast-error-fijo');
+                toastEl.onclick = () => { toastEl.classList.remove('show', 'toast-error-fijo'); toastEl.onclick = null; };
+            } else {
+                toastEl.classList.remove('toast-error-fijo');
+                toastEl.onclick = null;
+                window.toastTimeout = setTimeout(() => toastEl.classList.remove('show'), 4000);
+            }
         }
+
+        // El usuario tocó algo: se limpian los carteles de error viejos.
+        document.addEventListener('pointerdown', () => {
+            if (toastEl.classList.contains('toast-error-fijo')) {
+                toastEl.classList.remove('show', 'toast-error-fijo');
+                toastEl.onclick = null;
+            }
+        }, true);
 
         function buscarMateriales(query) {
             if (!query || String(query).trim().length < 2) return [];
@@ -2189,13 +2228,15 @@ const MATERIALES_RAW = [
                 }
 
                 // Nombre repetido con medidas distintas y sin elegir una:
-                // el servidor no puede adivinar cuál descontar.
+                // el servidor no puede adivinar cuál descontar. Vale para el
+                // retiro Y para la devolución (antes la devolución pasaba sin
+                // medida y el backend la rechazaba con un error confuso).
                 if (materialName && !especificacion) {
                     const delMismoNombre = MATERIALES.filter(m => normalizarTexto(m.nombre) === normalizarTexto(materialName));
                     if (delMismoNombre.length > 1) {
                         marcar(materialInput);
                         valid = false;
-                        if (!primerError) primerError = `${materialName}: hay ${delMismoNombre.length} medidas distintas. Elegí la medida desde la lista de sugerencias.`;
+                        if (!primerError) primerError = `${materialName}: hay ${delMismoNombre.length} medidas distintas. Escribí la medida (por ejemplo ${delMismoNombre[0].especificacion || 'la que corresponda'}) o elegila de la lista de sugerencias.`;
                         return;
                     }
                 }
@@ -3035,11 +3076,15 @@ const MATERIALES_RAW = [
                 mostrarComprobante(datos, operacion);
                 confirmarRegistro(datos, operacion);
 
-                usoTextarea.value = '';
-                itemsContainer.innerHTML = '';
-                createItemRow();
-                itemCount = 1;
-                updateRemoveButtons();
+                // Se limpian sólo las cantidades: el uso y los materiales quedan
+                // cargados para poder corregir o hacer otra operación sin volver
+                // a escribir todo (antes el segundo intento fallaba con
+                // "Describa el uso." porque el campo se vaciaba solo).
+                document.querySelectorAll('.item-row .qty-input').forEach(q => { q.value = ''; });
+                document.querySelectorAll('.item-row .material-input').forEach(m => { m.value = ''; });
+                document.querySelectorAll('.item-row .material-hidden').forEach(m => { m.value = ''; });
+                document.querySelectorAll('.item-row .espec-hidden').forEach(m => { m.value = ''; });
+                document.querySelectorAll('.item-row .unit-input').forEach(u => { u.value = ''; });
 
             } catch (error) {
                 showToast(error.message, true);
@@ -3111,11 +3156,32 @@ const MATERIALES_RAW = [
                     headers: { 'Content-Type': 'text/plain' },
                     body: JSON.stringify(payloadHTML)
                 });
-                if(!res.ok) throw new Error("Error al conectar con Google.");
-                showToast("✅ Devolución registrada.");
-            } catch(e) {
+                if (!res.ok) throw new Error("Error al conectar con Google.");
+
+                // El Apps Script SIEMPRE responde HTTP 200, aunque el dispatch a
+                // GitHub falle. Antes esta función decía "Devolución registrada"
+                // sin leer el cuerpo: si el token estaba vencido, el usuario veía
+                // un éxito falso y el movimiento se perdía.
+                const respuesta = await leerRespuestaBackend(res);
+                if (respuesta.ok === false) throw new Error(motivoLegible(respuesta.motivo));
+
+                showToast("✅ Devolución registrada. Verificando el registro en el Excel...");
+                confirmarRegistro(payloadHTML, 'devolucion');
+                cerrarHistorialYRefrescar();
+            } catch (e) {
                 showToast(e.message, true);
             }
+        }
+
+        // Cierra el Historial para que se vea el toast y recarga la tabla.
+        function cerrarHistorialYRefrescar() {
+            try {
+                const m = document.getElementById('historyModal');
+                if (m && m.style.display === 'flex') m.style.display = 'none';
+            } catch (e) {}
+            setTimeout(() => {
+                try { if (typeof mostrarHistorial === 'function') mostrarHistorial(); } catch (e) {}
+            }, 60000);
         }
 
         // ==========================================
@@ -3560,5 +3626,6 @@ const MATERIALES_RAW = [
     });
 </script>
 <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a63c076e2ab7c084',t:'MTc5NjIzMjMwNg=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a63c076e2ab7c084',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
