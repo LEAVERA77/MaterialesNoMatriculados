@@ -2835,7 +2835,7 @@ const MATERIALES_RAW = [
 
                 const respuesta = await leerRespuestaBackend(res);
                 if (respuesta.ok === false) {
-                    throw new Error('El servidor no registró el ingreso: ' + (respuesta.motivo || 'error desconocido'));
+                    throw new Error(motivoLegible(respuesta.motivo));
                 }
 
                 showToast('✅ Ingreso enviado. Verificando el registro en el Excel...');
@@ -2924,13 +2924,35 @@ const MATERIALES_RAW = [
 
         // El Apps Script responde siempre HTTP 200 (incluso si falló el dispatch),
         // así que hay que interpretar el cuerpo para no reportar un falso éxito.
+        // Traduce el motivo técnico del backend a algo que el empleado pueda
+        // accionar. Antes todos los fallos se veían como "el servidor rechazó
+        // la operación" y no había forma de saber si era el token, GitHub o
+        // el payload.
+        const MOTIVOS_BACKEND = {
+            token_invalido: 'El servidor no pudo firmar la operación (token de GitHub inválido o vencido). Avisá al administrador de materiales: no hace falta reintentar.',
+            github_401: 'El servidor no pudo firmar la operación (token de GitHub inválido o vencido). Avisá al administrador de materiales.',
+            github_403: 'GitHub rechazó la operación por falta de permisos del token. Avisá al administrador de materiales.',
+            github_404: 'El repositorio o el token no tienen acceso. Avisá al administrador de materiales.',
+            falta_token: 'El servidor no tiene configurado el token de GitHub. Avisá al administrador de materiales.',
+            modo_seguro: 'El servidor apunta al repositorio equivocado. Avisá al administrador de materiales.',
+            payload_invalido: 'Faltan datos del movimiento (materiales u operación). Revisá las líneas y volvé a intentar.',
+            falta_legajo: 'Falta el legajo en el pedido. Cerrá sesión y volvé a identificarte.',
+            falta_admin: 'Esa acción necesita un legajo administrador.'
+        };
+
+        function motivoLegible(motivo) {
+            const clave = String(motivo || '').trim();
+            if (MOTIVOS_BACKEND[clave]) return MOTIVOS_BACKEND[clave];
+            return 'El servidor no registró la operación (' + (clave || 'error desconocido') + ').';
+        }
+
         async function leerRespuestaBackend(res) {
             try {
                 const texto = await res.text();
                 if (!texto) return { ok: true };
                 const data = JSON.parse(texto);
                 if (data && typeof data === 'object') {
-                    if (data.ok === false) return { ok: false, motivo: data.motivo || data.detalle || 'rechazado' };
+                    if (data.ok === false) return { ok: false, motivo: data.motivo || data.detalle || 'rechazado', detalle: data.detalle || '' };
                     return { ok: true, data };
                 }
                 return { ok: true };
@@ -2972,7 +2994,7 @@ const MATERIALES_RAW = [
                 // El Apps Script siempre responde 200: hay que leer el cuerpo.
                 const respuesta = await leerRespuestaBackend(res);
                 if (respuesta.ok === false) {
-                    throw new Error('El servidor no registró la operación: ' + (respuesta.motivo || 'error desconocido'));
+                    throw new Error(motivoLegible(respuesta.motivo));
                 }
 
                 showToast(`✅ ${operacion.toUpperCase()} procesado. Verificando el registro en el Excel...`);
@@ -3485,5 +3507,6 @@ const MATERIALES_RAW = [
         });
     });
 </script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a63be79a9b6cca16',t:'MTc5NjIzMTAwMw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a63be79a9b6cca16',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
