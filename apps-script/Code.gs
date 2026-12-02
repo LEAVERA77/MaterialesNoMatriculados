@@ -53,10 +53,24 @@ function doPost(e) {
     // Copia de respaldo en la planilla de Google (si está configurada)
     guardarEnPlanilla_(datos);
 
-    // Disparo de la GitHub Action (es la que modifica el Excel del repo)
-    var ok = dispararGitHub_(datos);
+    // Disparo de la GitHub Action (es la que modifica el Excel del repo).
+    // Se distingue "GitHub rechazó el token" (401) de "dispatch aceptado":
+    // con un 401 el movimiento NO se va a registrar nunca, y la app debe
+    // decirlo con ese nombre en vez de un genérico "el servidor rechazó".
+    var envio = dispararGitHub_(datos);
+    if (!envio.ok) {
+      return json_({
+        ok: false,
+        motivo: envio.http === 401 ? 'token_invalido' : 'github_' + envio.http,
+        detalle: 'GitHub respondió ' + envio.http + '. ' +
+                 (envio.http === 401
+                   ? 'El token del Apps Script no es válido, venció o no tiene permiso "Contents: Read and write".'
+                   : 'No se pudo disparar la Action.'),
+        registrado: false
+      });
+    }
 
-    return json_({ ok: ok, registrado: true, operacion: datos.operacion });
+    return json_({ ok: true, registrado: true, operacion: datos.operacion });
   } catch (err) {
     return json_({ ok: false, motivo: 'error', detalle: String(err) });
   }
@@ -134,11 +148,32 @@ function guardarEnPlanilla_(datos) {
   }
 }
 
+/**
+ * Normaliza las líneas del movimiento.
+ * Lo importante: conserva "especificacion" (la medida). Sin ese dato el
+ * backend no puede distinguir una bocallave de 24mm de una de 1/2".
+ */
+function limpiarItems_(items) {
+  if (!items || !items.length) return [];
+  return items.map(function (it) {
+    return {
+      material: String(it.material || '').trim(),
+      especificacion: String(it.especificacion || '').trim(),
+      unidad: String(it.unidad || '').trim(),
+      cantidad: Number(it.cantidad) || 0,
+      esNuevo: !!it.esNuevo
+    };
+  });
+}
+
 /** Dispara la GitHub Action "Actualizar Materiales". */
 function dispararGitHub_(datos) {
   var url = 'https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + '/dispatches';
   // IMPORTANTE: GitHub acepta como máximo 10 propiedades en client_payload.
   // Por eso los datos del equipo van agrupados en "dispositivo" (y no planos).
+  // La especificación de cada material viaja DENTRO del objeto "items"
+  // (items[i].especificacion), así no se agregan propiedades nuevas al payload:
+  // hace falta para distinguir, por ejemplo, las 6 llaves combinadas.
   var payload = {
     event_type: 'actualizar_stock',
     client_payload: {
@@ -147,7 +182,7 @@ function dispararGitHub_(datos) {
       legajo: datos.legajo || '',         // 3
       operacion: datos.operacion,         // 4
       uso: datos.uso,                     // 5
-      items: datos.items,                 // 6
+      items: limpiarItems_(datos.items),  // 6
       dispositivo: (function () {
         // La app ya manda el objeto anidado; si viene plano (clientes viejos)
         // se arma igual para que el Excel no pierda trazabilidad.
@@ -202,9 +237,9 @@ function dispararGitHub_(datos) {
   var code = res.getResponseCode();
   if (code !== 204 && code !== 200) {
     Logger.log('GitHub respondió ' + code + ': ' + res.getContentText());
-    return false;
+    return { ok: false, http: code };
   }
-  return true;
+  return { ok: true, http: code };
 }
 
 function json_(obj) {
