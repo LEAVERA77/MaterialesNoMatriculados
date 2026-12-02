@@ -29,6 +29,8 @@ ARCHIVO = "listado_materiales_ENERSA.xlsx"
 
 # Columnas del Historial (base 1)
 COL_FECHA, COL_USUARIO, COL_OPERACION, COL_MATERIAL = 1, 2, 3, 4
+COL_ESPEC = 10        # Historial: columna J (se agrega sola en planillas viejas)
+COL_MAT_ESPEC = 2     # Materiales: columna B (DESCRIPCION | ESPECIFICACION | UNIDAD | CANTIDAD)
 COL_CANTIDAD, COL_USO, COL_LEGAJO = 5, 6, 7
 
 EFECTO = {"RETIRO": +1, "DEVOLUCION": -1, "INGRESO": -1}
@@ -39,13 +41,55 @@ def clave(texto):
 
 
 def indice_stock(ws):
-    """{nombre_normalizado: fila} de la hoja Materiales."""
+    """{(nombre, especificacion) normalizados: [filas]} de la hoja Materiales.
+
+    Hay nombres repetidos que son piezas DISTINTAS (7 bocallaves de 19mm,
+    22mm, 24mm...). Guardar una sola fila por nombre hacía que se revirtiera
+    el stock de la fila equivocada, que es exactamente el bug que arreglamos
+    en actualizar_stock.py. Ahora se indexa por nombre + especificación.
+    """
     mapa = {}
     for r in range(2, ws.max_row + 1):
         n = ws.cell(r, 1).value
-        if n:
-            mapa[clave(n)] = r
+        if not n:
+            continue
+        esp = ws.cell(r, COL_MAT_ESPEC).value
+        mapa.setdefault(clave(n), []).append({
+            "fila": r,
+            "espec": str(esp or "").strip(),
+            "clave_esp": clave(esp),
+        })
     return mapa
+
+
+def resolver_fila_stock(mapa, nombre, especificacion):
+    """Devuelve la fila de Materiales que corresponde al movimiento.
+
+    - Con especificación: busca la fila que coincide en nombre Y medida.
+    - Nombre único en la hoja: devuelve esa.
+    - Nombre repetido y sin medida: None (no se puede adivinar).
+    """
+    filas = mapa.get(clave(nombre))
+    if not filas:
+        return None
+    if len(filas) == 1:
+        return filas[0]["fila"]
+
+    buscada = clave(especificacion)
+    if buscada:
+        for f in filas:
+            if f["clave_esp"] == buscada:
+                return f["fila"]
+        # Coincidencia tolerante: la misma medida puede venir como
+        # "19mm - Encastre de 1/2"" o "19mm - Encastre de 1/2”" según
+        # el teclado. Se comparan sólo letras y números de los extremos.
+        def nucleo(t):
+            t = clave(t)
+            return "".join(ch for ch in t if ch.isalnum())[:6]
+        cand = [f for f in filas if nucleo(f["espec"]) == nucleo(especificacion)]
+        if len(cand) == 1:
+            return cand[0]["fila"]
+    return None
 
 
 def leer_historial(ws):
@@ -58,6 +102,7 @@ def leer_historial(ws):
             "fecha": ws.cell(r, COL_FECHA).value,
             "usuario": ws.cell(r, COL_USUARIO).value,
             "operacion": str(ws.cell(r, COL_OPERACION).value or "").strip().upper(),
+            "especificacion": (ws.cell(r, COL_ESPEC).value if ws.max_column >= COL_ESPEC else None),
             "material": ws.cell(r, COL_MATERIAL).value,
             "cantidad": ws.cell(r, COL_CANTIDAD).value,
             "legajo": str(ws.cell(r, COL_LEGAJO).value or "").strip(),
@@ -100,6 +145,7 @@ def main():
         return
 
     stock = indice_stock(mat)
+    acumulado = {}
     por_fila = {m["fila"]: m for m in movimientos}
 
     plan = []
@@ -112,15 +158,22 @@ def main():
         if signo is None:
             print(f"  fila {f}: operacion '{m['operacion']}' desconocida -> se omite")
             continue
-        fila_mat = stock.get(clave(m["material"]))
+        fila_mat = resolver_fila_stock(stock, m["material"], m.get("especificacion"))
         if fila_mat is None:
-            print(f"  fila {f}: material '{m['material']}' no esta en la hoja Materiales -> se omite")
+            esp = m.get("especificacion")
+            motivo = ("nombre repetido y el movimiento no tiene medida" if not esp
+                      else f"no hay fila con la medida '{esp}'")
+            print(f"  fila {f}: material '{m['material']}' -> {motivo} -> se omite")
             continue
-        actual = mat.cell(fila_mat, 4).value or 0
+        # En memoria, no en la celda: al borrar un retiro Y su devolución
+        # caen sobre la MISMA fila y hay que encadenar los dos ajustes.
+        # (Antes se leía la celda dos veces y el segundo ajuste pisaba al primero.)
+        actual = acumulado.get(fila_mat, float(mat.cell(fila_mat, 4).value or 0))
         nuevo = float(actual) + signo * float(m["cantidad"] or 0)
         if nuevo < 0:
             print(f"  fila {f}: el stock quedaria negativo ({actual} -> {nuevo}) -> se omite")
             continue
+        acumulado[fila_mat] = nuevo
         plan.append({"mov": m, "fila_mat": fila_mat, "antes": actual, "despues": nuevo})
 
     if not plan:
@@ -130,7 +183,8 @@ def main():
     print("\nPLAN:")
     for p in plan:
         m = p["mov"]
-        print(f"  Historial fila {m['fila']}  {m['operacion']}  {m['material']}")
+        esp_txt = f" · {m['especificacion']}" if m.get("especificacion") else ""
+        print(f"  Historial fila {m['fila']}  {m['operacion']}  {m['material']}{esp_txt}")
         print(f"     stock: {p['antes']} -> {p['despues']}")
 
     if not args.aplicar:
