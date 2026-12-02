@@ -292,6 +292,47 @@ formulario completa solo la **unidad** desde el stock y normaliza el nombre.
 
 El despliegue del ingreso y del buscador modifica únicamente el código de la aplicación y de la GitHub Action. No ejecuta ingresos de prueba ni reescribe el Excel existente. Los retiros, cantidades, legajos, PIN e historial actuales se conservan; la nueva función de ingreso sólo modifica las filas que se ingresen expresamente a partir de su habilitación. La autorización del ingreso se limita a los tres legajos que ya están en `ADMIN_PINES` (`12684`, `16088` y `10246`); sus permisos de restablecimiento de PIN no cambian.
 
+## Impresión sin hojas en blanco
+
+Los cuatro botones de impresión —comprobante, ingreso de mercadería, reporte de
+stock y reporte de movimientos— usan ahora **un solo camino** (`imprimirBloque`).
+
+### Qué estaba mal
+
+El CSS de impresión era:
+
+```css
+body * { visibility: hidden; }
+#printArea, #printArea * { visibility: visible; }
+#printArea { position: absolute; ... }
+```
+
+`visibility: hidden` **no saca los elementos del flujo**: la app completa
+(~4000 px) y las siete ventanas seguían ocupando lugar. El navegador paginaba
+todo eso y después dibujaba el comprobante encima de la primera hoja. De ahí
+salían las hojas en blanco.
+
+### Qué cambió
+
+- `.container`, `.modal-overlay`, `.toast` y `.loader` se ocultan con
+  **`display: none`**, que sí los saca del flujo: el documento impreso mide
+  sólo lo que se quiere imprimir.
+- `#printArea` pasó de `position: absolute` a `static`, así no se superpone.
+- El pie con las firmas y la nota final llevan `break-inside: avoid`.
+- Un `<br>` suelto al final ya no empuja otra hoja.
+- El área se borra con **`afterprint`** (cuando el navegador terminó de
+  imprimir), no con un temporizador fijo de 1 segundo que podía borrarla
+  antes de la vista previa o dejarla pegada para la impresión siguiente.
+- Un doble clic ya no imprime dos veces ni deja dos áreas.
+
+### El PDF del comprobante
+
+El PDF se arma a mano (fuente Helvetica, 45 líneas por página, A4) y **no tenía
+el problema**: se verificó con 0, 1, 20, 44, 45, 90 y 200 ítems, y con nombres
+de 200 caracteres. Todas las páginas salen con contenido.
+
+`pruebas/impresion.test.js` lo comprueba: `node pruebas/impresion.test.js`
+
 ## Permisos de visualización y operación
 
 * **Administradores activos:** pueden consultar Stock sin contraseña adicional, abrir Historial, registrar ingresos de materiales, retirar y devolver.

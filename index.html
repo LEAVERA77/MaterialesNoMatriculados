@@ -385,13 +385,34 @@
         }
 
         @media print {
-            body * { visibility: hidden; }
-            #printArea, #printArea * { visibility: visible; }
-            #printArea { position: absolute; left: 0; top: 0; width: 100%; padding: 0; margin: 0; background: white; }
+            /* ------------------------------------------------------------
+               SIN HOJAS EN BLANCO
+               ------------------------------------------------------------
+               Antes: body * { visibility: hidden } + #printArea absolute.
+               El problema es que `visibility: hidden` NO saca nada del flujo:
+               la app entera (unos 4000 px) y las siete ventanas siguen
+               ocupando lugar, así que el navegador paginaba todo eso y
+               después superponía el comprobante arriba de la primera hoja.
+               Con `display: none` el documento impreso mide sólo lo que se
+               quiere imprimir, y no aparece ninguna hoja de más. */
+            .container,
+            .modal-overlay,
+            .toast,
+            .loader,
+            #toast { display: none !important; }
+
+            /* El área de impresión es lo único que existe en el papel. */
+            #printArea {
+                display: block !important;
+                position: static;
+                width: 100%;
+                padding: 0;
+                margin: 0;
+                background: #fff;
+            }
             .table-stock { width: 100%; border: 1px solid #000; min-width: 100%; }
             .table-stock th, .table-stock td { border: 1px solid #000; padding: 0.5rem; font-size: 0.8rem; color: #000; }
             .table-stock th { background: #eee !important; -webkit-print-color-adjust: exact; }
-            .modal-overlay { position: static; background: transparent; display: block; padding: 0; }
             .modal-content { box-shadow: none; max-height: none; max-width: none; border-radius: 0; height: auto; border: none; }
             .modal-header, .modal-search, .modal-footer { display: none !important; }
             .modal-body { overflow: visible; padding: 0; }
@@ -411,6 +432,14 @@
             #printArea table tr { break-inside: avoid; page-break-inside: avoid; }
             #printArea table th, #printArea table td { padding: 0.4rem 0.5rem; }
             .receipt { border: none; margin: 0; max-width: 100%; box-shadow: none; padding: 0; }
+
+            /* Nada de bloques partidos ni hojas de relleno al final */
+            #printArea > *:last-child { margin-bottom: 0 !important; }
+            #printArea .receipt-footer,
+            #printArea .print-firmas,
+            #printArea .print-nota { break-inside: avoid; page-break-inside: avoid; }
+            #printArea br:last-child { display: none; }
+
             @page { size: A4; margin: 1.5cm; }
         }
         /* ====== Identificación por legajo / huella de dispositivo ====== */
@@ -2453,13 +2482,47 @@ const MATERIALES_RAW = [
         }
         document.getElementById('shareReceiptBtn').addEventListener('click', compartirComprobantePdf);
 
-        window.imprimirComprobante = function() {
+        /**
+         * Imprime un bloque y deja el documento como estaba.
+         *
+         * El área se saca SOLO cuando el navegador terminó de imprimir
+         * (afterprint). Con el temporizador fijo de antes (1 s) podía pasar
+         * que se borrara antes de que el diálogo tomara la vista previa, o
+         * que quedara en el DOM y ensuciara la impresión siguiente.
+         */
+        let imprimiendo = false;
+        function imprimirBloque(html, etiqueta) {
+            if (imprimiendo) return;          // un doble clic no imprime dos veces
+            imprimiendo = true;
+            const previo = document.getElementById('printArea');
+            if (previo) previo.remove();      // nunca dos áreas a la vez
+
             const printArea = document.createElement('div');
             printArea.id = 'printArea';
-            printArea.innerHTML = receiptContent.outerHTML;
+            printArea.setAttribute('data-doc', etiqueta || 'documento');
+            printArea.innerHTML = html;
             document.body.appendChild(printArea);
+
+            const limpiar = function () {
+                const area = document.getElementById('printArea');
+                if (area) area.remove();
+                imprimiendo = false;
+                window.removeEventListener('afterprint', limpiar);
+            };
+            window.addEventListener('afterprint', limpiar);
+            // Red de seguridad: si el navegador no dispara afterprint.
+            setTimeout(limpiar, 60000);
+
             window.print();
-            setTimeout(() => { printArea.remove(); }, 1000);
+        }
+        window.imprimirBloque = imprimirBloque;
+
+        window.imprimirComprobante = function() {
+            if (!receiptContent.innerHTML.trim()) {
+                showToast('Todavía no hay un comprobante para imprimir.', true);
+                return;
+            }
+            imprimirBloque(receiptContent.outerHTML, 'comprobante');
         };
 
         // ==========================================
@@ -2840,9 +2903,7 @@ const MATERIALES_RAW = [
                 </div>
                 <p class="print-nota">Dispositivo: ${escaparHTML(DISPOSITIVO.id)} · Huella ${escaparHTML(DISPOSITIVO.huellaCorta)} · Documento generado automáticamente desde la app de materiales.</p>
             `;
-            document.body.appendChild(printArea);
-            window.print();
-            setTimeout(() => { printArea.remove(); }, 1000);
+            imprimirBloque(printArea.innerHTML, 'ingreso');
         }
 
         ingresoBtn.addEventListener('click', abrirIngreso);
@@ -3322,9 +3383,7 @@ const MATERIALES_RAW = [
 
             printArea.appendChild(tablaClon);
             printArea.prepend(encabezadoImpresion(tablaId, tablaClon));
-            document.body.appendChild(printArea);
-            window.print();
-            setTimeout(() => { printArea.remove(); }, 1000);
+            imprimirBloque(printArea.innerHTML, tablaId === 'stockTable' ? 'stock' : 'movimientos');
         };
 
         window.exportarTablaExcel = function(tablaId, nombreArchivo) {
