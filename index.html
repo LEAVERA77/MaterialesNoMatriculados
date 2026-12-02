@@ -1515,6 +1515,7 @@ const MATERIALES_RAW = [
                     <input type="text" class="material-input" placeholder="Buscar material..." autocomplete="off">
                     <div class="suggestions-box" id="sug-${rowId}"></div>
                     <input type="hidden" class="material-hidden" value="">
+                    <input type="hidden" class="espec-hidden" value="">
                 </div>
                 <div class="qty-col"><input type="number" class="qty-input" placeholder="Cant." min="0.01" step="any" inputmode="decimal" value=""></div>
                 <div class="unit-col"><input type="text" class="unit-input" placeholder="Unidad" readonly></div>
@@ -1531,18 +1532,19 @@ const MATERIALES_RAW = [
             materialInput.addEventListener('input', function(e) {
                 const query = e.target.value;
                 unitInput.value = '';
-                if (query.trim().length < 2) { suggestionsBox.style.display = 'none'; hiddenInput.value = ''; return; }
+                if (query.trim().length < 2) { suggestionsBox.style.display = 'none'; hiddenInput.value = ''; rowDiv.querySelector('.espec-hidden').value = ''; return; }
                 
                 const resultados = buscarMateriales(query);
                 if (resultados.length === 0) { suggestionsBox.style.display = 'none'; return; }
                 
-                suggestionsBox.innerHTML = resultados.map(m => `<div data-nombre="${m.nombre.replace(/"/g, '&quot;')}" data-unidad="${m.unidad}">${m.display}</div>`).join('');
+                suggestionsBox.innerHTML = resultados.map(m => `<div data-nombre="${m.nombre.replace(/"/g, '&quot;')}" data-espec="${String(m.especificacion || '').replace(/"/g, '&quot;')}" data-unidad="${m.unidad}">${m.display}</div>`).join('');
                 suggestionsBox.style.display = 'block';
 
                 suggestionsBox.querySelectorAll('div').forEach(div => {
                     div.addEventListener('click', function() {
                         materialInput.value = this.dataset.nombre;
                         hiddenInput.value = this.dataset.nombre;
+                        rowDiv.querySelector('.espec-hidden').value = this.dataset.espec || '';
                         unitInput.value = this.dataset.unidad;
                         suggestionsBox.style.display = 'none';
                     });
@@ -2168,17 +2170,33 @@ const MATERIALES_RAW = [
                 const hiddenInput = row.querySelector('.material-hidden');
                 const qtyInput = row.querySelector('.qty-input');
                 const unitInput = row.querySelector('.unit-input');
+                const especInput = row.querySelector('.espec-hidden');
                 let materialName = hiddenInput.value || materialInput.value.trim();
+                let especificacion = especInput ? especInput.value.trim() : '';
 
                 // Si escribió el nombre completo sin tocar la sugerencia, se toma
                 // la unidad y el nombre tal como están en el stock (sirve sobre
                 // todo para los materiales nuevos, que no están en el código).
                 if (materialName && !unitInput.value) {
-                    const canonico = MATERIALES.find(m => normalizarTexto(m.nombre) === normalizarTexto(materialName));
+                    const candidatos = MATERIALES.filter(m => normalizarTexto(m.nombre) === normalizarTexto(materialName));
+                    const canonico = candidatos.length === 1 ? candidatos[0] : null;
                     if (canonico) {
                         unitInput.value = canonico.unidad;
                         hiddenInput.value = canonico.nombre;
+                        especificacion = String(canonico.especificacion || '');
                         materialName = canonico.nombre;
+                    }
+                }
+
+                // Nombre repetido con medidas distintas y sin elegir una:
+                // el servidor no puede adivinar cuál descontar.
+                if (materialName && !especificacion) {
+                    const delMismoNombre = MATERIALES.filter(m => normalizarTexto(m.nombre) === normalizarTexto(materialName));
+                    if (delMismoNombre.length > 1) {
+                        marcar(materialInput);
+                        valid = false;
+                        if (!primerError) primerError = `${materialName}: hay ${delMismoNombre.length} medidas distintas. Elegí la medida desde la lista de sugerencias.`;
+                        return;
                     }
                 }
 
@@ -2197,8 +2215,9 @@ const MATERIALES_RAW = [
                 const cantidad = Number(String(qtyInput.value).replace(',', '.'));
 
                 // --- Stock disponible (solo para retiros) ---
+                const etiquetaItem = especificacion ? `${materialName} (${especificacion})` : materialName;
                 if (esRetiro && stockActualListo) {
-                    const clave = claveMaterial(materialName);
+                    const clave = claveMaterial(materialName, especificacion);
                     if (Object.prototype.hasOwnProperty.call(stockActual, clave)) {
                         const disponible = stockActual[clave];
                         if (cantidad > disponible) {
@@ -2206,15 +2225,15 @@ const MATERIALES_RAW = [
                             valid = false;
                             if (!primerError) {
                                 primerError = disponible <= 0
-                                    ? `${materialName}: no hay stock disponible (0 ${unitInput.value}).`
-                                    : `${materialName}: pedís ${formatearCantidad(cantidad)} ${unitInput.value} y el stock es ${formatearCantidad(disponible)} ${unitInput.value}.`;
+                                    ? `${etiquetaItem}: no hay stock disponible (0 ${unitInput.value}).`
+                                    : `${etiquetaItem}: pedís ${formatearCantidad(cantidad)} ${unitInput.value} y el stock es ${formatearCantidad(disponible)} ${unitInput.value}.`;
                             }
                             return;
                         }
                     }
                 }
 
-                items.push({ material: materialName, cantidad: cantidad, unidad: unitInput.value });
+                items.push({ material: materialName, especificacion: especificacion, cantidad: cantidad, unidad: unitInput.value });
             });
 
             if (!valid) {
@@ -2227,13 +2246,14 @@ const MATERIALES_RAW = [
             if (esRetiro && stockActualListo) {
                 const totales = {};
                 items.forEach(i => {
-                    const clave = claveMaterial(i.material);
+                    const clave = claveMaterial(i.material, i.especificacion);
                     totales[clave] = (totales[clave] || 0) + i.cantidad;
                 });
                 for (const clave in totales) {
                     if (!Object.prototype.hasOwnProperty.call(stockActual, clave)) continue;
                     if (totales[clave] > stockActual[clave]) {
-                        const nombre = items.find(i => claveMaterial(i.material) === clave).material;
+                        const ref = items.find(i => claveMaterial(i.material, i.especificacion) === clave);
+                        const nombre = ref.especificacion ? `${ref.material} (${ref.especificacion})` : ref.material;
                         showToast(`${nombre}: el total pedido (${formatearCantidad(totales[clave])}) supera el stock (${formatearCantidad(stockActual[clave])}).`, true);
                         return null;
                     }
@@ -2338,9 +2358,10 @@ const MATERIALES_RAW = [
             const esIngreso = String(operacion).toLowerCase() === 'ingreso';
             const etiquetaUso = esIngreso ? 'Remito / proveedor' : 'Uso';
             datos.items.forEach(i => {
+                const detalleMedida = i.especificacion ? ' <span style="color:var(--text-muted); font-weight:400;">· ' + i.especificacion + '</span>' : '';
                 tablaHTML += `
                     <tr>
-                        <td>${i.material}${i.esNuevo ? ' <span class="ingreso-tag">nuevo</span>' : ''}</td>
+                        <td>${i.material}${detalleMedida}${i.esNuevo ? ' <span class="ingreso-tag">nuevo</span>' : ''}</td>
                         <td style="text-align: center;">${i.cantidad}</td>
                         <td>${i.unidad || 'u.'}</td>
                     </tr>
@@ -2402,7 +2423,8 @@ const MATERIALES_RAW = [
                 'Material | Cantidad | Unidad'
             ];
             (d.items || []).forEach(item => {
-                lineas.push(String(item.material || '') + ' | ' + String(item.cantidad || '') + ' | ' + String(item.unidad || 'u.'));
+                const nombre = String(item.material || '') + (item.especificacion ? ' · ' + item.especificacion : '');
+                lineas.push(nombre + ' | ' + String(item.cantidad || '') + ' | ' + String(item.unidad || 'u.'));
             });
             lineas.push('', 'Firma responsable: ______________________________');
             lineas.push('Comprobante generado automaticamente.');
@@ -2630,27 +2652,36 @@ const MATERIALES_RAW = [
             const q = normalizarTexto(texto);
             if (!q) return [];
             const exactos = [];
+            const porMedida = [];
             const parciales = [];
             stockDataGlobal.forEach(m => {
                 const n = normalizarTexto(m.nombre);
+                const e = normalizarTexto(m.especificacion);
                 if (n === q) exactos.push(m);
+                // "bocallave 19" → encuentra la de 19mm aunque el nombre se repita
+                else if (e && e.indexOf(q) >= 0) porMedida.push(m);
                 else if (n.indexOf(q) >= 0) parciales.push(m);
             });
-            return exactos.concat(parciales).slice(0, 8);
+            return exactos.concat(porMedida, parciales).slice(0, 8);
         }
 
         // Actualiza sugerencias, unidad y el mensaje "existe / es nuevo".
         function evaluarMaterialIngreso() {
             const texto = String(ingresoMaterial.value || '').trim();
             const coincidencias = materialesDelStock(texto);
-            const exacto = coincidencias.find(m => normalizarTexto(m.nombre) === normalizarTexto(texto)) || null;
+            // Coincidencia exacta sólo si nombre y medida son iguales: con el
+            // nombre solo, "Bocallave hexagonal larga" son 7 piezas distintas.
+            const exacto = coincidencias.find(m =>
+                normalizarTexto(m.nombre) === normalizarTexto(texto) &&
+                normalizarTexto(m.especificacion) === normalizarTexto(ingresoEspec.value)
+            ) || null;
             ingresoMaterialActual = exacto;
 
             if (!texto || coincidencias.length === 0) {
                 ingresoSugerencias.style.display = 'none';
             } else {
                 ingresoSugerencias.innerHTML = coincidencias.map(m => `
-                    <div class="sug-item" data-nombre="${escaparHTML(m.nombre)}">
+                    <div class="sug-item" data-nombre="${escaparHTML(m.nombre)}" data-espec="${escaparHTML(m.especificacion || '')}">
                         <span>${escaparHTML(m.nombre)}${m.especificacion ? ' · <em style="color:var(--text-muted)">' + escaparHTML(m.especificacion) + '</em>' : ''}</span>
                         <span class="sug-stock">${m.cantidad} ${escaparHTML(m.unidad || 'u.')}</span>
                     </div>`).join('');
@@ -2659,6 +2690,8 @@ const MATERIALES_RAW = [
                     div.addEventListener('mousedown', (ev) => {
                         ev.preventDefault();
                         ingresoMaterial.value = div.dataset.nombre;
+                        ingresoEspec.value = div.dataset.espec || '';
+                        ingresoEspecWrap.style.display = div.dataset.espec ? '' : 'none';
                         ingresoSugerencias.style.display = 'none';
                         evaluarMaterialIngreso();
                         ingresoCantidad.focus();
@@ -3048,7 +3081,7 @@ const MATERIALES_RAW = [
             return false;
         }
 
-        window.devolucionRapida = async function(usuario, material, cantidad, uso, legajo) {
+        window.devolucionRapida = async function(usuario, material, cantidad, uso, legajo, especificacion) {
             if (!sesion) { abrirLogin('Identifícate con tu legajo para registrar la devolución.'); return; }
             if(!confirm(`¿Está seguro que desea devolver ${cantidad} unidad/es de "${material}" al stock?`)) return;
             
@@ -3063,6 +3096,7 @@ const MATERIALES_RAW = [
                 uso: `Devolución rápida de: ${uso}`,
                 items: [{
                     material: material,
+                    especificacion: String(especificacion || ''),
                     cantidad: parseFloat(cantidad),
                     unidad: ''
                 }],
@@ -3156,11 +3190,19 @@ const MATERIALES_RAW = [
         // Se lee del Excel del repositorio y se refresca con el botón
         // "Actualizar" y después de cada operación confirmada.
         // ==========================================
-        let stockActual = {};          // { "nombre en minusculas": cantidad }
+        let stockActual = {};          // { "nombre|medida": cantidad }
         let stockActualListo = false;
+        // Se enciende solo si la hoja tiene la columna Especificación; si no,
+        // la clave es el nombre solo, como antes.
+        let formatosStockConEspec = false;
 
-        function claveMaterial(nombre) {
-            return String(nombre || '').trim().toLowerCase();
+        // Clave del stock. Incluye la medida cuando la hay, porque en la hoja
+        // "Materiales" hay nombres repetidos que son piezas distintas
+        // (7 bocallaves, 6 llaves combinadas, 4 llaves T...).
+        function claveMaterial(nombre, especificacion) {
+            const n = String(nombre || '').trim().toLowerCase();
+            const e = String(especificacion === undefined || especificacion === null ? '' : especificacion).trim().toLowerCase();
+            return formatosStockConEspec ? `${n}|${e}` : n;
         }
 
         async function cargarStockActual() {
@@ -3168,14 +3210,22 @@ const MATERIALES_RAW = [
                 const { workbook } = await downloadAndParseExcel();
                 const hoja = workbook.SheetNames.includes('Materiales') ? workbook.Sheets['Materiales'] : workbook.Sheets[workbook.SheetNames[0]];
                 const filas = XLSX.utils.sheet_to_json(hoja, { header: 1 });
+
+                // ¿La hoja tiene columna de especificación? Se detecta por el
+                // encabezado de la fila 2 ("ESPECIFICACION"). Si no la tiene,
+                // se usa la clave vieja (solo nombre) y todo sigue igual.
+                const encabezado = filas[1] || [];
+                formatosStockConEspec = String(encabezado[1] || '').toUpperCase().indexOf('ESPECIFIC') >= 0;
+
                 const mapa = {};
                 for (let i = 0; i < filas.length; i++) {
                     const row = filas[i] || [];
                     const nombre = String(row[0] === undefined || row[0] === null ? '' : row[0]).trim();
                     if (!nombre) continue;
+                    const espec = String(row[1] === undefined || row[1] === null ? '' : row[1]).trim();
                     const cant = Number(row[3]);
                     if (!Number.isFinite(cant)) continue;
-                    mapa[claveMaterial(nombre)] = cant;
+                    mapa[claveMaterial(nombre, espec)] = cant;
                 }
                 if (Object.keys(mapa).length) {
                     stockActual = mapa;
@@ -3286,7 +3336,8 @@ const MATERIALES_RAW = [
                             uso: row[5] || '',
                             legajo: row[6] || '',
                             dispositivo: row[7] || '',
-                            huella: row[8] || ''
+                            huella: row[8] || '',
+                            especificacion: row[9] || ''
                         });
                     }
                 }
@@ -3317,7 +3368,8 @@ const MATERIALES_RAW = [
                 
                 let botonAccion = '';
                 if (item.operacion === 'RETIRO') {
-                    botonAccion = `<button class="btn-icon" style="background:transparent; color:var(--text-muted);" title="Devolver" onclick="devolucionRapida('${String(item.usuario).replace(/'/g, "\\'")}', '${String(item.material).replace(/'/g, "\\'")}', ${item.cantidad}, '${String(item.uso).replace(/'/g, "\\'")}', '${String(item.legajo).replace(/'/g, "\\'")}')"><i class="fas fa-undo"></i></button>`;
+                    const especHist = String(item.especificacion || '').replace(/'/g, "\\'");
+                    botonAccion = `<button class="btn-icon" style="background:transparent; color:var(--text-muted);" title="Devolver" onclick="devolucionRapida('${String(item.usuario).replace(/'/g, "\\'")}', '${String(item.material).replace(/'/g, "\\'")}', ${item.cantidad}, '${String(item.uso).replace(/'/g, "\\'")}', '${String(item.legajo).replace(/'/g, "\\'")}', '${especHist}')"><i class="fas fa-undo"></i></button>`;
                 }
 
                 const dispositivo = item.dispositivo || item.huella
@@ -3330,7 +3382,7 @@ const MATERIALES_RAW = [
                         <td>${item.usuario}</td>
                         <td>${item.legajo || '—'}</td>
                         <td style="color:${colorOp}">${item.operacion}</td>
-                        <td>${item.material}</td>
+                        <td>${item.material}${item.especificacion ? ' <span style="color:var(--text-muted); font-weight:400;">· ' + item.especificacion + '</span>' : ''}</td>
                         <td>${item.cantidad}</td>
                         <td>${item.uso}</td>
                         <td>${dispositivo}</td>
@@ -3507,6 +3559,6 @@ const MATERIALES_RAW = [
         });
     });
 </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a63be79a9b6cca16',t:'MTc5NjIzMTAwMw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a63be79a9b6cca16',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a63c076e2ab7c084',t:'MTc5NjIzMjMwNg=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a63c076e2ab7c084',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
