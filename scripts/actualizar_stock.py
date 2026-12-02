@@ -8,13 +8,13 @@ Salida:  listado_materiales_ENERSA.xlsx modificado.
 
 Columnas de la hoja "Historial":
     A Fecha | B Usuario | C Operacion | D Material | E Cantidad | F Uso
-    G Legajo | H Dispositivo | I Huella
+    G Legajo | H Dispositivo | I Huella | J Especificacion
 
 Columnas de la hoja "Dispositivos" (se crea automáticamente):
     A ID | B Huella | C Detalle | D Ultimo usuario | E Ultimo legajo | F Ultima vez | G Operaciones
 
-Las columnas nuevas (G, H, I) se agregan al final para no romper compatibilidad
-con registros ni lecturas anteriores.
+Las columnas nuevas (G, H, I, J) se agregan al final para no romper
+compatibilidad con registros ni lecturas anteriores.
 
 Hoja "Empleados" (PIN autogestionado por el empleado):
     A Legajo | B Apellido y nombre | C PIN (formato "SAL$HASH_SHA256") | D Activo
@@ -32,6 +32,13 @@ Acciones de PIN (llegan con "accion" en el payload):
 
 Hoja "Pines" (auditoría de altas y restablecimientos):
     A Fecha | B Accion | C Legajo | D Empleado | E Admin | F Dispositivo | G Huella | H Hash (8)
+
+IDENTIFICACIÓN DEL MATERIAL — nombre + especificación
+    En la planilla hay nombres repetidos que son piezas DISTINTAS:
+        "Bocallave hexagonal larga" → 24mm, 22mm, 19mm, 17mm, 13mm, 9/16", 1/2"
+        "Llave combinada"           → 13mm, 14mm, 17mm, 19mm, 24mm, 22mm
+    Antes se buscaba sólo por nombre y se tomaba la PRIMERA fila. Ahora el
+    movimiento trae la especificación y se usa para desambiguar.
 """
 
 import json
@@ -50,8 +57,10 @@ ARCHIVO = "listado_materiales_ENERSA.xlsx"
 
 ENCABEZADO_HISTORIAL = [
     "Fecha", "Usuario", "Operacion", "Material", "Cantidad", "Uso",
-    "Legajo", "Dispositivo", "Huella",
+    "Legajo", "Dispositivo", "Huella", "Especificacion",
 ]
+# Columna (1 = A) donde va la especificación dentro del Historial.
+COL_HIST_ESPEC = 10
 ENCABEZADO_EMPLEADOS = [
     "LEGAJO", "APELLIDO Y NOMBRE", "PIN", "ACTIVO", "PIN ACTUALIZADO", "NOTAS",
 ]
@@ -80,6 +89,8 @@ def puede_resetear(admin, legajo):
     if info["alcance"] == "todos":
         return True
     return legajo not in info["protegidos"]
+
+
 ENCABEZADO_DISPOSITIVOS = [
     "ID Dispositivo", "Huella", "Detalle", "Ultimo usuario", "Ultimo legajo",
     "Ultima operacion", "Operaciones",
@@ -160,48 +171,116 @@ def validar_legajo(wb, datos):
     fatal(f"El legajo {legajo} no existe en la hoja Empleados.")
 
 
+# ==========================================================
+# IDENTIFICACIÓN DEL MATERIAL: NOMBRE + ESPECIFICACIÓN
+# ----------------------------------------------------------
+# En la planilla hay nombres repetidos que son piezas DISTINTAS:
+#   "Bocallave hexagonal larga"  → 24mm, 22mm, 19mm, 17mm, 13mm, 9/16", 1/2"
+#   "Llave combinada"            → 13mm, 14mm, 17mm, 19mm, 24mm, 22mm
+# Antes se buscaba sólo por nombre y se tomaba la PRIMERA fila: retirar la de
+# 24mm descontaba la de 13mm (y pedir 2 unidades se rechazaba porque la de
+# 13mm tenía 1). Ahora la especificación viaja con el movimiento y se usa para
+# desambiguar.
+# ==========================================================
+
+def _norm(texto):
+    """Clave tolerante: sin acentos, sin mayúsculas, sin espacios de más."""
+    s = unicodedata.normalize("NFKD", str(texto or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def filas_del_material(ws, nombre, especificacion=""):
+    """Filas de la hoja Materiales que corresponden al material pedido.
+
+    - Si viene especificación: coincidencia por nombre + especificación.
+    - Si NO viene: coincidencia por nombre; si hay más de una fila con ese
+      nombre se devuelven todas para que el que llama detecte la ambigüedad.
+    """
+    nombre_n = _norm(nombre)
+    espec_n = _norm(especificacion)
+    por_nombre = []
+    for row in ws.iter_rows(min_row=3):
+        nombre_excel = _norm(row[0].value)
+        if nombre_excel != nombre_n:
+            continue
+        por_nombre.append(row)
+        if espec_n and _norm(row[1].value) == espec_n:
+            return [row], False
+    if espec_n:
+        # Se pidió una medida concreta y no existe con ese nombre.
+        return [], True
+    return por_nombre, False
+
+
+def resolver_material(ws, item, contexto=""):
+    """Devuelve la fila exacta del Excel para un ítem del movimiento.
+
+    Corta con error claro si:
+      - el material no existe,
+      - el nombre está repetido y el ítem no trae especificación,
+      - la especificación no coincide con ninguna fila.
+    """
+    nombre = str(item.get("material", "")).strip()
+    espec = str(item.get("especificacion", "") or "").strip()
+    filas, espec_no_encontrada = filas_del_material(ws, nombre, espec)
+
+    if espec_no_encontrada:
+        medidas = [str(r[1].value or "").strip() for r in
+                   filas_del_material(ws, nombre, "")[0] if r]
+        fatal(f"{contexto}El material \"{nombre}\" no tiene la medida \"{espec}\" en la planilla. "
+              f"Medidas disponibles: {', '.join(m for m in medidas if m) or '(sin especificación)'}.")
+
+    if not filas:
+        fatal(f"{contexto}Material no encontrado en el Excel: {nombre}")
+
+    if len(filas) > 1:
+        medidas = [str(r[1].value or "(sin medida)").strip() for r in filas]
+        fatal(f"{contexto}El material \"{nombre}\" tiene {len(filas)} medidas distintas en la planilla "
+              f"({', '.join(medidas)}). El movimiento no informó la especificación, "
+              f"así que no se puede saber cuál descontar. No se modificó nada.")
+
+    return filas[0]
+
+
 def validar_stock(ws, datos):
+    """Verifica el stock ANTES de escribir. Cada ítem se resuelve por
+    nombre + especificación, y dos líneas del mismo material se suman."""
     if datos.get("operacion") != "retiro":
         return
-    solicitado = {}
-    for item in datos.get("items", []):
-        nombre = str(item.get("material", "")).strip().lower()
-        solicitado[nombre] = solicitado.get(nombre, 0.0) + float(item.get("cantidad", 0))
 
-    for nombre, cantidad in solicitado.items():
-        encontrado = False
-        for row in ws.iter_rows(min_row=3):
-            nombre_excel = str(row[0].value).strip().lower() if row[0].value else ""
-            if nombre_excel == nombre:
-                actual = float(row[3].value) if row[3].value not in (None, "") else 0.0
-                if cantidad > actual:
-                    fatal(
-                        f"Stock insuficiente para {nombre}: "
-                        f"solicitado {cantidad}, disponible {actual}"
-                    )
-                encontrado = True
-                break
-        if not encontrado:
-            fatal(f"Material no encontrado en el Excel: {nombre}")
+    solicitado = {}   # fila del Excel -> cantidad total pedida
+    etiquetas = {}    # fila -> texto para el mensaje de error
+    for item in datos.get("items", []):
+        row = resolver_material(ws, item)
+        fila = row[0].row
+        cantidad = float(item.get("cantidad", 0))
+        solicitado[fila] = solicitado.get(fila, 0.0) + cantidad
+        nombre = str(row[0].value or "").strip()
+        espec = str(row[1].value or "").strip()
+        etiquetas[fila] = f"{nombre} {espec}".strip()
+
+    for fila, cantidad in solicitado.items():
+        valor_actual = ws.cell(row=fila, column=4).value
+        actual = float(valor_actual) if valor_actual not in (None, "") else 0.0
+        if cantidad > actual:
+            fatal(
+                f"Stock insuficiente para {etiquetas[fila]}: "
+                f"solicitado {cantidad:g}, disponible {actual:g}"
+            )
 
 
 def aplicar_movimientos(ws, datos):
     operacion = datos.get("operacion")
     for item in datos.get("items", []):
-        nombre = str(item.get("material", "")).strip().lower()
         cantidad = float(item.get("cantidad", 0))
-        encontrado = False
-        for row in ws.iter_rows(min_row=3):
-            nombre_excel = str(row[0].value).strip().lower() if row[0].value else ""
-            if nombre_excel == nombre:
-                actual = float(row[3].value) if row[3].value not in (None, "") else 0.0
-                row[3].value = actual - cantidad if operacion == "retiro" else actual + cantidad
-                encontrado = True
-                break
-        if encontrado:
-            log(f"  {operacion}: {item.get('material')} x {cantidad}")
-        else:
-            log(f"  Aviso: no se encontró en el stock: {item.get('material')}")
+        row = resolver_material(ws, item, contexto="Movimiento cancelado. ")
+        actual = float(row[3].value) if row[3].value not in (None, "") else 0.0
+        row[3].value = actual - cantidad if operacion == "retiro" else actual + cantidad
+        nombre = str(row[0].value or "").strip()
+        espec = str(row[1].value or "").strip()
+        etiqueta = f"{nombre} ({espec})" if espec else nombre
+        log(f"  {operacion}: {etiqueta} x {cantidad:g} → {row[3].value:g} (antes {actual:g})")
 
 
 # ==========================================================
@@ -308,17 +387,41 @@ def copiar_formato_fila(ws, fila_origen, fila_destino):
             destino._style = copy(origen._style)
 
 
+def indice_materiales_con_espec(ws):
+    """{clave} -> fila, usando nombre + especificación cuando hay nombres
+    repetidos. Las filas sin nombre repetido se indexan igual que antes, para
+    no cambiar el comportamiento histórico."""
+    por_nombre = {}
+    for fila in range(3, ws.max_row + 1):
+        clave = normalizar_material(ws.cell(row=fila, column=1).value)
+        if not clave:
+            continue
+        por_nombre.setdefault(clave, []).append(fila)
+
+    indice = {}
+    for clave, filas in por_nombre.items():
+        if len(filas) == 1:
+            indice[clave] = filas[0]
+        else:
+            for f in filas:
+                espec = normalizar_material(ws.cell(row=f, column=2).value)
+                indice[clave + "|" + espec] = f
+    return indice
+
+
 def aplicar_ingresos(wb, items):
     ws = hoja_materiales(wb)
-    indice = indice_materiales(ws)
+    indice = indice_materiales_con_espec(ws)
     ultima_fila_datos = ws.max_row
 
     sumados = 0
     nuevos = 0
     for item in items:
         clave = normalizar_material(item["material"])
-        if clave in indice:
-            celda = ws.cell(row=indice[clave], column=4)
+        clave_esp = clave + "|" + normalizar_material(item.get("especificacion", ""))
+        destino = indice.get(clave_esp) or indice.get(clave)
+        if destino:
+            celda = ws.cell(row=destino, column=4)
             anterior = float(celda.value) if celda.value not in (None, "") else 0.0
             celda.value = anterior + item["cantidad"]
             sumados += 1
@@ -333,7 +436,8 @@ def aplicar_ingresos(wb, items):
         ws.cell(row=fila, column=3, value=item["unidad"])
         ws.cell(row=fila, column=4, value=item["cantidad"])
         copiar_formato_fila(ws, ultima_fila_datos, fila)
-        indice[clave] = fila
+        if clave not in indice:
+            indice[clave] = fila
         ultima_fila_datos = fila
         nuevos += 1
         log(f"  ingreso: NUEVO {item['material']} · {item['unidad']} · {item['cantidad']:g}")
@@ -373,10 +477,17 @@ def registrar_historial(wb, datos):
     huella = dato_dispositivo(datos, "huella", "")
 
     for item in datos.get("items", []):
-        ws.append([
+        fila = [
             fecha, usuario, operacion, item.get("material", ""),
             item.get("cantidad", 0), uso, legajo, dispositivo, huella,
-        ])
+        ]
+        # Columna 10: la medida. Sin esto no se puede auditar qué pieza se movió
+        # cuando el nombre está repetido (7 bocallaves, 6 llaves combinadas...).
+        espec = str(item.get("especificacion", "") or "").strip()
+        while len(fila) < COL_HIST_ESPEC - 1:
+            fila.append("")
+        fila.append(espec)
+        ws.append(fila)
 
 
 def registrar_dispositivo(wb, datos):
