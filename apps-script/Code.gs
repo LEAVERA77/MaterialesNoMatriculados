@@ -23,7 +23,7 @@
 
 const GH_OWNER = 'LEAVERA77';
 const GH_REPO = 'MaterialesNoMatriculados';
-const GH_TOKEN = 'PEGAR_AQUI_EL_TOKEN';           // fine-grained PAT con permiso "Contents: Read and write"
+const GH_TOKEN = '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';           // fine-grained PAT con permiso "Contents: Read and write"
 const SPREADSHEET_ID = 'PEGAR_AQUI_EL_ID_DE_LA_PLANILLA'; // opcional (para la validación de login)
 
 /**
